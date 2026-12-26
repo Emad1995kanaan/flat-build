@@ -50,7 +50,7 @@ jobs:
           fi
           mkdir -p out rel; cp app/build/outputs/apk/preview/*.apk rel/RAE-FLAT.apk
           V=$(cat VERSION); IFS=. read -r A B C < VERSION
-          printf '{"versionCode":"%s","versionName":"%s","url":"","sha256":"%s","size":"%s","notes":""}' $((A*10000+B*100+C)) "$V" "$(sha256sum rel/RAE-FLAT.apk | cut -d' ' -f1)" "$(stat -c %s rel/RAE-FLAT.apk)" > rel/update.json; cat rel/update.json
+jq -n --arg c "$((A*10000+B*100+C))" --arg v "$V" --arg h "$(sha256sum rel/RAE-FLAT.apk | cut -d' ' -f1)" --arg s "$(stat -c %s rel/RAE-FLAT.apk)" --arg n "$(cat notes.txt 2>/dev/null)" '{versionCode:$c,versionName:$v,url:"",sha256:$h,size:$s,notes:$n}' > rel/update.json; cat rel/update.json
           ./gradlew assemblePreview -PBRAND_PANEL_URL=http://10.0.2.2:8080 --console=plain >> "$L" 2>&1; cp app/build/outputs/apk/preview/*.apk out/test.apk
           cp -r tools/mock out/mock
       # الفحص على محاكي أول، والنشر بعد ما نشوف الصور (mode = publish).
@@ -71,7 +71,7 @@ jobs:
   tour:
     needs: apk
     runs-on: ubuntu-latest
-    strategy: { fail-fast: false, matrix: { script: [run, film] } }
+    strategy: { fail-fast: false, matrix: { script: [run] } }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v7
