@@ -34,24 +34,32 @@ jobs:
           code=$(curl -sS -o "$RUNNER_TEMP/src.tgz" -w '%{http_code}' -H "Authorization: Bearer $T" "$PANEL/api/source/$APP?ref=$REF")
           [ "$code" = 200 ] || { echo "::error::source $code"; head -c 200 "$RUNNER_TEMP/src.tgz"; exit 1; }
           tar xzf "$RUNNER_TEMP/src.tgz" -C "$W" --strip-components=1; rm "$RUNNER_TEMP/src.tgz"
+          # إعدادات كل تطبيق من ريبوه: اسم الملف، ونوع البناء (release = مفتاح التطبيق الرسمي).
+          prop() { sed -n "s/^$1=//p" "$W/brand.properties" | tr -d '\r' | head -1; }
+          N=$(prop BRAND_APK); echo "APK=${N:-RAE-FLAT.apk}" >> "$GITHUB_ENV"; B=$(prop BRAND_BUILD); echo "BUILD=${B:-preview}" >> "$GITHUB_ENV"
           # مفتاح نسخة التجربة: نفسه بكل بناء، فكل نسخة بتنزل فوق اللي قبلها.
           mkdir -p ~/.android; K=~/.android/debug.keystore; rm -f $K
           code=$(curl -sS -o $K -w '%{http_code}' -H "Authorization: Bearer $T" "$PANEL/api/source/$APP/key")
           if [ "$code" = 404 ]; then
-            rm -f $K; keytool -genkeypair -keystore $K -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 20000 -dname "CN=Android Debug,O=Android,C=US" 2>/dev/null
+            rm -f $K; keytool -genkeypair -keystore $K -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 36500 -dname "$([ "$B" = release ] && echo "CN=$APP,O=RAE TECH" || echo "CN=Android Debug,O=Android,C=US")" 2>/dev/null
             curl -sSf -X PUT --data-binary @$K -H "Authorization: Bearer $T" "$PANEL/api/source/$APP/key"
           elif [ "$code" != 200 ]; then echo "::error::key $code"; exit 1; fi
       - name: Build
         run: |
-          cd "$RUNNER_TEMP/work"; echo "0.1.$((GITHUB_RUN_NUMBER + 12))" > VERSION; chmod +x gradlew
+          cd "$RUNNER_TEMP/work"; chmod +x gradlew; T=assemblePreview
+          if [ "$BUILD" = release ]; then
+            export BRAND_KEYSTORE="$HOME/.android/debug.keystore" BRAND_KEYSTORE_PASSWORD=android BRAND_KEY_ALIAS=androiddebugkey BRAND_KEY_PASSWORD=android; T="assembleRelease assemblePreview"
+          else echo "0.1.$((GITHUB_RUN_NUMBER + 12))" > VERSION; fi
           L="$RUNNER_TEMP/gradle.log"
-          if ! ./gradlew testDebugUnitTest assemblePreview --console=plain > "$L" 2>&1; then
+          if ! ./gradlew testDebugUnitTest $T --console=plain > "$L" 2>&1; then
             grep -E "^e: |FAILED|What went wrong|AssertionError|> Could not|> Task .*FAILED|ComparisonFailure" "$L" | sed "s#file://.*/com/rae/flat/##" | sort -u | head -60; exit 1
           fi
-          mkdir -p out rel; cp app/build/outputs/apk/preview/*.apk rel/RAE-FLAT.apk
+          mkdir -p out rel
+          if [ "$BUILD" = release ]; then cp app/build/outputs/apk/release/*universal*.apk "rel/$APK"; else cp app/build/outputs/apk/preview/*.apk "rel/$APK"; fi
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1); $BT/aapt2 dump badging "rel/$APK" | grep -E "^(package|application-label:)" ; $BT/apksigner verify "rel/$APK" && echo signed
           V=$(cat VERSION); IFS=. read -r A B C < VERSION
-          jq -n --arg c "$((A*10000+B*100+C))" --arg v "$V" --arg h "$(sha256sum rel/RAE-FLAT.apk | cut -d' ' -f1)" --arg s "$(stat -c %s rel/RAE-FLAT.apk)" --arg n "$(cat notes.txt 2>/dev/null)" '{versionCode:$c,versionName:$v,url:"",sha256:$h,size:$s,notes:$n}' > rel/update.json; cat rel/update.json
-          ./gradlew assemblePreview -PBRAND_PANEL_URL=http://10.0.2.2:8080 --console=plain >> "$L" 2>&1; cp app/build/outputs/apk/preview/*.apk out/test.apk
+          jq -n --arg c "$((A*10000+B*100+C))" --arg v "$V" --arg h "$(sha256sum "rel/$APK" | cut -d' ' -f1)" --arg s "$(stat -c %s "rel/$APK")" --arg n "$(cat notes.txt 2>/dev/null)" '{versionCode:$c,versionName:$v,url:"",sha256:$h,size:$s,notes:$n}' > rel/update.json; cat rel/update.json
+          rm -f app/build/outputs/apk/preview/*.apk; ./gradlew assemblePreview -PBRAND_PANEL_URL=http://10.0.2.2:8080 --console=plain >> "$L" 2>&1; cp app/build/outputs/apk/preview/*.apk out/test.apk
           cp -r tools/mock out/mock
       # الفحص على محاكي أول، والنشر بعد ما نشوف الصور (mode = publish).
       - uses: actions/upload-artifact@v7
@@ -64,7 +72,7 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/work"; V=$(cat VERSION)
           gh release view "$APP" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create "$APP" -R "$GITHUB_REPOSITORY" --prerelease --title "$V" --notes "Preview"
-          gh release upload "$APP" rel/RAE-FLAT.apk rel/update.json --clobber -R "$GITHUB_REPOSITORY"
+          gh release upload "$APP" "rel/$APK" rel/update.json --clobber -R "$GITHUB_REPOSITORY"
           gh release edit "$APP" --title "$V" -R "$GITHUB_REPOSITORY"
       - if: always()
         run: rm -rf "$RUNNER_TEMP/work" ~/.android/debug.keystore
