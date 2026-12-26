@@ -1,0 +1,104 @@
+name: Build
+# هالريبو عام وما فيه كود. الكود بييجي وقت البناء من مكانه الخاص، وبيروح مع الجهاز لما يخلص.
+# السجل عام كمان: مخرجات البناء بتنحفظ بملف، وبيطلع منها أسماء الملفات ورسالة الخطأ بس.
+on:
+  push:
+    branches: [main]
+    paths: ["build.json"]
+permissions:
+  contents: write
+  id-token: write
+concurrency: { group: build, cancel-in-progress: true }
+env:
+  PANEL: https://kanaani-panel.nemeremad0.workers.dev
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    outputs: { app: "${{ steps.job.outputs.app }}" }
+    steps:
+      - uses: actions/checkout@v7
+      - id: job
+        name: Job
+        run: |
+          for k in app ref mode; do echo "$k=$(jq -r ".$k" build.json)" >> "$GITHUB_OUTPUT"; done
+      - uses: actions/setup-java@v6
+        with: { distribution: temurin, java-version: "17" }
+      - uses: gradle/actions/setup-gradle@v6
+        with: { cache-disabled: true }
+      - name: Fetch
+        env: { APP: "${{ steps.job.outputs.app }}", REF: "${{ steps.job.outputs.ref }}" }
+        run: |
+          token() { curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=kanaani-source" | jq -r .value; }
+          T=$(token); echo "::add-mask::$T"
+          W="$RUNNER_TEMP/work"; mkdir -p "$W"
+          code=$(curl -sS -o "$RUNNER_TEMP/src.tgz" -w '%{http_code}' -H "Authorization: Bearer $T" "$PANEL/api/source/$APP?ref=$REF")
+          [ "$code" = 200 ] || { echo "::error::source $code"; head -c 200 "$RUNNER_TEMP/src.tgz"; exit 1; }
+          tar xzf "$RUNNER_TEMP/src.tgz" -C "$W" --strip-components=1; rm "$RUNNER_TEMP/src.tgz"
+          # مفتاح نسخة التجربة: نفسه بكل بناء، فكل نسخة بتنزل فوق اللي قبلها.
+          mkdir -p ~/.android; K=~/.android/debug.keystore; rm -f $K
+          code=$(curl -sS -o $K -w '%{http_code}' -H "Authorization: Bearer $T" "$PANEL/api/source/$APP/key")
+          if [ "$code" = 404 ]; then
+            rm -f $K; keytool -genkeypair -keystore $K -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 20000 -dname "CN=Android Debug,O=Android,C=US" 2>/dev/null
+            curl -sSf -X PUT --data-binary @$K -H "Authorization: Bearer $T" "$PANEL/api/source/$APP/key"
+          elif [ "$code" != 200 ]; then echo "::error::key $code"; exit 1; fi
+      - name: Build
+        run: |
+          cd "$RUNNER_TEMP/work"; echo "0.1.$((GITHUB_RUN_NUMBER + 12))" > VERSION; chmod +x gradlew
+          L="$RUNNER_TEMP/gradle.log"
+          if ! ./gradlew testDebugUnitTest assemblePreview --console=plain > "$L" 2>&1; then
+            grep -E "^e: |FAILED|What went wrong|AssertionError|> Could not|> Task .*FAILED|ComparisonFailure" "$L" | sed "s#file://.*/com/rae/flat/##" | sort -u | head -60; exit 1
+          fi
+          mkdir -p out rel; cp app/build/outputs/apk/preview/*.apk rel/RAE-FLAT.apk
+          V=$(cat VERSION); IFS=. read -r A B C < VERSION
+          printf '{"versionCode":"%s","versionName":"%s","url":"","sha256":"%s","size":"%s","notes":""}' $((A*10000+B*100+C)) "$V" "$(sha256sum rel/RAE-FLAT.apk | cut -d' ' -f1)" "$(stat -c %s rel/RAE-FLAT.apk)" > rel/update.json; cat rel/update.json
+          ./gradlew assemblePreview -PBRAND_PANEL_URL=http://10.0.2.2:8080 --console=plain >> "$L" 2>&1; cp app/build/outputs/apk/preview/*.apk out/test.apk
+          cp -r tools/mock out/mock
+      # الفحص على محاكي أول، والنشر بعد ما نشوف الصور (mode = publish).
+      - uses: actions/upload-artifact@v7
+        with: { name: test, path: "${{ runner.temp }}/work/out/", retention-days: 1 }
+      - uses: actions/upload-artifact@v7
+        with: { name: rel, path: "${{ runner.temp }}/work/rel/", retention-days: 1 }
+      - name: Publish
+        if: steps.job.outputs.mode == 'publish'
+        env: { GH_TOKEN: "${{ github.token }}", APP: "${{ steps.job.outputs.app }}" }
+        run: |
+          cd "$RUNNER_TEMP/work"; V=$(cat VERSION)
+          gh release view "$APP" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create "$APP" -R "$GITHUB_REPOSITORY" --prerelease --title "$V" --notes "Preview"
+          gh release upload "$APP" rel/RAE-FLAT.apk rel/update.json --clobber -R "$GITHUB_REPOSITORY"
+          gh release edit "$APP" --title "$V" -R "$GITHUB_REPOSITORY"
+      - if: always()
+        run: rm -rf "$RUNNER_TEMP/work" ~/.android/debug.keystore
+  tour:
+    needs: apk
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with: { name: test, path: out }
+      - name: Mock media
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg imagemagick >/dev/null
+          cd out/mock && bash media.sh >/dev/null
+          nohup python3 server.py > /tmp/mock.log 2>&1 &
+      - name: KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - id: job
+        run: echo "mode=$(jq -r .mode build.json)" >> "$GITHUB_OUTPUT"
+      - uses: reactivecircus/android-emulator-runner@v2
+        continue-on-error: true
+        with:
+          api-level: 30
+          arch: x86_64
+          ram-size: 4096M
+          cores: 4
+          disable-animations: false
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash out/mock/${{ steps.job.outputs.mode == 'film' && 'film.sh' || 'run.sh' }} /tmp/shots out/test.apk
+      - name: Push screenshots
+        run: |
+          mkdir -p /tmp/shots; cp /tmp/mock.log /tmp/shots/ || true
+          cd /tmp/shots; for f in *.png; do [ -f "$f" ] && convert "$f" -resize 960x -quality 86 "${f%.png}.jpg" && rm "$f"; done; ls -la
+          git init -q -b shots; git add -A; git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "shots ${{ github.sha }}"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" shots
