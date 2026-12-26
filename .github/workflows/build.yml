@@ -71,6 +71,7 @@ jobs:
   tour:
     needs: apk
     runs-on: ubuntu-latest
+    strategy: { fail-fast: false, matrix: { script: [run, film] } }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v7
@@ -84,8 +85,6 @@ jobs:
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-      - id: job
-        run: echo "mode=$(jq -r .mode build.json)" >> "$GITHUB_OUTPUT"
       - uses: reactivecircus/android-emulator-runner@v2
         continue-on-error: true
         with:
@@ -95,10 +94,10 @@ jobs:
           cores: 4
           disable-animations: false
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: bash out/mock/${{ steps.job.outputs.mode == 'film' && 'film.sh' || 'run.sh' }} /tmp/shots out/test.apk
+          script: bash out/mock/${{ matrix.script }}.sh /tmp/shots out/test.apk
       - name: Push screenshots
         run: |
           mkdir -p /tmp/shots; cp /tmp/mock.log /tmp/shots/ || true
           cd /tmp/shots; for f in *.png; do [ -f "$f" ] && convert "$f" -resize 960x -quality 86 "${f%.png}.jpg" && rm "$f"; done; ls -la
           git init -q -b shots; git add -A; git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "shots ${{ github.sha }}"
-          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" shots
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" shots:${{ matrix.script == 'film' && 'film' || 'shots' }}
