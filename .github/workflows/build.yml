@@ -14,19 +14,21 @@ env:
 jobs:
   apk:
     runs-on: ubuntu-latest
-    outputs: { app: "${{ steps.job.outputs.app }}" }
+    outputs: { app: "${{ steps.job.outputs.app }}", dir: "${{ steps.job.outputs.dir }}" }
     steps:
       - uses: actions/checkout@v7
       - id: job
         name: Job
         run: |
           for k in app ref mode; do echo "$k=$(jq -r ".$k" build.json)" >> "$GITHUB_OUTPUT"; done
+          # dir: مجلد التطبيق جوا الريبو (RAE PLAYER: ibo-app). فاضي = جذر الريبو متل RAE FLAT.
+          echo "dir=$(jq -r '.dir // ""' build.json)" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-java@v6
         with: { distribution: temurin, java-version: "17" }
       - uses: gradle/actions/setup-gradle@v6
         with: { cache-disabled: true }
       - name: Fetch
-        env: { APP: "${{ steps.job.outputs.app }}", REF: "${{ steps.job.outputs.ref }}" }
+        env: { APP: "${{ steps.job.outputs.app }}", REF: "${{ steps.job.outputs.ref }}", DIR: "${{ steps.job.outputs.dir }}" }
         run: |
           token() { curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=kanaani-source" | jq -r .value; }
           T=$(token); echo "::add-mask::$T"
@@ -34,6 +36,13 @@ jobs:
           code=$(curl -sS -o "$RUNNER_TEMP/src.tgz" -w '%{http_code}' -H "Authorization: Bearer $T" "$PANEL/api/source/$APP?ref=$REF")
           [ "$code" = 200 ] || { echo "::error::source $code"; head -c 200 "$RUNNER_TEMP/src.tgz"; exit 1; }
           tar xzf "$RUNNER_TEMP/src.tgz" -C "$W" --strip-components=1; rm "$RUNNER_TEMP/src.tgz"
+          if [ -n "$DIR" ]; then
+            case "$DIR" in *..*|/*) echo "::error::dir"; exit 1;; esac
+            R="$W"; W="$W/$DIR"; [ -f "$W/gradlew" ] || { echo "::error::no gradlew in dir"; exit 1; }
+            # VERSION بجذر الريبو، وملاحظات التحديث بـ update-notes.txt.
+            cp "$R/VERSION" "$W/VERSION"; [ -f "$W/update-notes.txt" ] && cp "$W/update-notes.txt" "$W/notes.txt"
+          fi
+          echo "WORK=$W" >> "$GITHUB_ENV"; echo "DIR=$DIR" >> "$GITHUB_ENV"
           # إعدادات كل تطبيق من ريبوه: اسم الملف، ونوع البناء (release = مفتاح التطبيق الرسمي).
           prop() { sed -n "s/^$1=//p" "$W/brand.properties" | tr -d '\r' | head -1; }
           N=$(prop BRAND_APK); echo "APK=${N:-RAE-FLAT.apk}" >> "$GITHUB_ENV"; B=$(prop BRAND_BUILD); echo "BUILD=${B:-preview}" >> "$GITHUB_ENV"
@@ -46,9 +55,11 @@ jobs:
           elif [ "$code" != 200 ]; then echo "::error::key $code"; exit 1; fi
       - name: Build
         run: |
-          cd "$RUNNER_TEMP/work"; chmod +x gradlew; T=assemblePreview
+          cd "$WORK"; chmod +x gradlew; T=assemblePreview
           if [ "$BUILD" = release ]; then
             export BRAND_KEYSTORE="$HOME/.android/debug.keystore" BRAND_KEYSTORE_PASSWORD=android BRAND_KEY_ALIAS=androiddebugkey BRAND_KEY_PASSWORD=android; T="assembleRelease assemblePreview"
+            # تطبيق بمجلد (RAE PLAYER): ما فيه نسخة preview ولا محاكي تجريبي.
+            [ -n "$DIR" ] && T=assembleRelease
           else echo "0.1.$((GITHUB_RUN_NUMBER + 12))" > VERSION; fi
           L="$RUNNER_TEMP/gradle.log"
           if ! ./gradlew testDebugUnitTest $T --console=plain > "$L" 2>&1; then
@@ -59,18 +70,20 @@ jobs:
           BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1); $BT/aapt2 dump badging "rel/$APK" | grep -E "^(package|application-label:)" ; $BT/apksigner verify "rel/$APK" && echo signed
           V=$(cat VERSION); IFS=. read -r A B C < VERSION
           jq -n --arg c "$((A*10000+B*100+C))" --arg v "$V" --arg h "$(sha256sum "rel/$APK" | cut -d' ' -f1)" --arg s "$(stat -c %s "rel/$APK")" --arg n "$(cat notes.txt 2>/dev/null)" '{versionCode:$c,versionName:$v,url:"",sha256:$h,size:$s,notes:$n}' > rel/update.json; cat rel/update.json
-          rm -f app/build/outputs/apk/preview/*.apk; ./gradlew assemblePreview -PBRAND_PANEL_URL=http://10.0.2.2:8080 --console=plain >> "$L" 2>&1; cp app/build/outputs/apk/preview/*.apk out/test.apk
-          cp -r tools/mock out/mock
+          if [ -z "$DIR" ]; then
+            rm -f app/build/outputs/apk/preview/*.apk; ./gradlew assemblePreview -PBRAND_PANEL_URL=http://10.0.2.2:8080 --console=plain >> "$L" 2>&1; cp app/build/outputs/apk/preview/*.apk out/test.apk
+            cp -r tools/mock out/mock
+          else cp "rel/$APK" out/test.apk; fi
       # الفحص على محاكي أول، والنشر بعد ما نشوف الصور (mode = publish).
       - uses: actions/upload-artifact@v7
-        with: { name: test, path: "${{ runner.temp }}/work/out/", retention-days: 1 }
+        with: { name: test, path: "${{ env.WORK }}/out/", retention-days: 1 }
       - uses: actions/upload-artifact@v7
-        with: { name: rel, path: "${{ runner.temp }}/work/rel/", retention-days: 1 }
+        with: { name: rel, path: "${{ env.WORK }}/rel/", retention-days: 1 }
       - name: Publish
         if: steps.job.outputs.mode == 'publish'
         env: { GH_TOKEN: "${{ github.token }}", APP: "${{ steps.job.outputs.app }}" }
         run: |
-          cd "$RUNNER_TEMP/work"; V=$(cat VERSION)
+          cd "$WORK"; V=$(cat VERSION)
           gh release view "$APP" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create "$APP" -R "$GITHUB_REPOSITORY" --prerelease --title "$V" --notes "Preview"
           gh release upload "$APP" "rel/$APK" rel/update.json --clobber -R "$GITHUB_REPOSITORY"
           gh release edit "$APP" --title "$V" -R "$GITHUB_REPOSITORY"
@@ -78,6 +91,7 @@ jobs:
         run: rm -rf "$RUNNER_TEMP/work" ~/.android/debug.keystore
   tour:
     needs: apk
+    if: needs.apk.outputs.dir == ''
     runs-on: ubuntu-latest
     strategy: { fail-fast: false, matrix: { script: [run] } }
     steps:
