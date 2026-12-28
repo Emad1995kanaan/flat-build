@@ -45,6 +45,10 @@ jobs:
           echo "WORK=$W" >> "$GITHUB_ENV"; echo "DIR=$DIR" >> "$GITHUB_ENV"
           # إعدادات كل تطبيق من ريبوه: اسم الملف، ونوع البناء (release = مفتاح التطبيق الرسمي).
           prop() { sed -n "s/^$1=//p" "$W/brand.properties" | tr -d '\r' | head -1; }
+          # نفس الريبو بيطلّع أكثر من تطبيق (نسخة تجريبية): إعداداته بـ brand.<app>.properties.
+          if [ -z "$DIR" ] && [ -f "$W/brand.$APP.properties" ]; then
+            cp "$W/brand.$APP.properties" "$W/brand.properties"; prop BRAND_VERSION > "$W/VERSION"; prop BRAND_NOTES > "$W/notes.txt"
+          fi
           N=$(prop BRAND_APK); echo "APK=${N:-RAE-FLAT.apk}" >> "$GITHUB_ENV"; B=$(prop BRAND_BUILD); echo "BUILD=${B:-preview}" >> "$GITHUB_ENV"
           # مفتاح نسخة التجربة: نفسه بكل بناء، فكل نسخة بتنزل فوق اللي قبلها.
           mkdir -p ~/.android; K=~/.android/debug.keystore; rm -f $K
@@ -54,6 +58,7 @@ jobs:
             curl -sSf -X PUT --data-binary @$K -H "Authorization: Bearer $T" "$PANEL/api/source/$APP/key"
           elif [ "$code" != 200 ]; then echo "::error::key $code"; exit 1; fi
       - name: Build
+        env: { APP: "${{ steps.job.outputs.app }}" }
         run: |
           cd "$WORK"; chmod +x gradlew; T=assemblePreview
           if [ "$BUILD" = release ]; then
@@ -72,7 +77,7 @@ jobs:
           jq -n --arg c "$((A*10000+B*100+C))" --arg v "$V" --arg h "$(sha256sum "rel/$APK" | cut -d' ' -f1)" --arg s "$(stat -c %s "rel/$APK")" --arg n "$(cat notes.txt 2>/dev/null)" '{versionCode:$c,versionName:$v,url:"",sha256:$h,size:$s,notes:$n}' > rel/update.json; cat rel/update.json
           if [ -z "$DIR" ]; then
             rm -f app/build/outputs/apk/preview/*.apk; ./gradlew assemblePreview -PBRAND_PANEL_URL=http://10.0.2.2:8080 --console=plain >> "$L" 2>&1; cp app/build/outputs/apk/preview/*.apk out/test.apk
-            cp -r tools/mock out/mock
+            cp -r tools/mock out/mock; if [ -f "out/mock/$APP.sh" ]; then cp "out/mock/$APP.sh" out/mock/only.sh; fi
           else cp "rel/$APK" out/test.apk; fi
       # الفحص على محاكي أول، والنشر بعد ما نشوف الصور (mode = publish).
       - uses: actions/upload-artifact@v7
