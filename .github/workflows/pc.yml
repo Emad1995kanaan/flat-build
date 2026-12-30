@@ -57,7 +57,7 @@ jobs:
         run: |
           cd "$WORK/pc"; D=native/windows-x64/vlc; mkdir -p $D nu
           curl -sSfL -o nu/v.zip https://api.nuget.org/v3-flatcontainer/videolan.libvlc.windows/3.0.24/videolan.libvlc.windows.3.0.24.nupkg
-          (cd nu && unzip -q v.zip); ls nu/build/x64 | head; cp nu/build/x64/*.dll $D/; cp -r nu/build/x64/plugins $D/
+          python -I -m zipfile -e nu/v.zip nu; ls nu/build/x64 | head; cp nu/build/x64/*.dll $D/; cp -r nu/build/x64/plugins $D/
           # إضافات ما منستعملها: واجهات VLC وتسجيل وبث وخرائط صوت.
           for x in gui control services_discovery stream_out visualization lua mux; do rm -rf $D/plugins/$x; done; rm -f nu/v.zip; du -sh $D
       - name: Test build
