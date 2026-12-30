@@ -1,0 +1,1 @@
+17:35:43 /api/device/lists/rae-flat-pc {"mac":"36:90:5D:E4:8C:4B","d":"ed9e6cefd65418823bcb44a0e11745dbcc0ee928d2f6af4b83a2d7e9bcb36bb7","k":"pc","v":"1.0.0","lists":[{"n":"am","h":"http://127.0.0.1:8080","u":"samer_92","p":"1234","x":1824572118000,"t":"active","m":1,"c":1}]}
