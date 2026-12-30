@@ -41,7 +41,19 @@ jobs:
           git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" pcshots
       - if: always()
         run: rm -rf "$RUNNER_TEMP/work"
+  # أفلام وقنوات وهمية للفحص (ألوان وساعة): بتنعمل هون لأن ويندوز ما فيه ffmpeg.
+  media:
+    if: contains(github.event.head_commit.message, '[win]')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash fetch.sh
+      - run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null; cd "$WORK/tools/mock"; ls > /tmp/before; bash media.sh >/dev/null 2>&1; mkdir -p /tmp/media; ls | grep -vxFf /tmp/before | xargs -I{} cp -r {} /tmp/media/; ls -la /tmp/media; rm -rf "$RUNNER_TEMP/work"
+      - uses: actions/upload-artifact@v7
+        with: { name: media, path: /tmp/media/, retention-days: 1 }
   windows:
+    needs: media
     if: contains(github.event.head_commit.message, '[win]')
     runs-on: windows-latest
     timeout-minutes: 60
@@ -60,14 +72,16 @@ jobs:
           python -I -m zipfile -e nu/v.zip nu; ls nu/build/x64 | head; cp nu/build/x64/*.dll $D/; cp -r nu/build/x64/plugins $D/
           # إضافات ما منستعملها: واجهات VLC وتسجيل وبث وخرائط صوت.
           for x in gui control services_discovery stream_out visualization lua mux; do rm -rf $D/plugins/$x; done; rm -f nu/v.zip; du -sh $D
+      - uses: actions/download-artifact@v7
+        with: { name: media, path: media }
       - name: Test build
         env: { SKIP: "${{ contains(github.event.head_commit.message, '[no-tour]') }}" }
         run: |
           [ "$SKIP" = true ] && exit 0
           cd "$WORK/pc"; python port.py http://127.0.0.1:8080 || exit 1
           bash "$GITHUB_WORKSPACE/pcgradle.sh" createDistributable
-          pip install -q pyautogui pillow; which ffmpeg || choco install -y ffmpeg >/dev/null
-          (cd ../tools/mock; sed -i "s/10\.0\.2\.2/127.0.0.1/g" server.py; bash media.sh >/dev/null 2>&1; PYTHONUTF8=1 nohup python server.py > /tmp/mock.log 2>&1 &)
+          set +e; python -m pip install -q pyautogui pillow; cp -r "$GITHUB_WORKSPACE"/media/* ../tools/mock/
+          (cd ../tools/mock; sed -i "s/10\.0\.2\.2/127.0.0.1/g" server.py; PYTHONUTF8=1 nohup python server.py > /tmp/mock.log 2>&1 &)
           powershell -Command "Set-DisplayResolution -Width 1920 -Height 1080 -Force" >/dev/null 2>&1 || true
           sleep 4; mkdir -p "$RUNNER_TEMP/shots"; TOUR=small timeout 700 python tour.py "$(cygpath -w "$RUNNER_TEMP/shots")" "$(cygpath -w "$PWD/build/compose/binaries/main/app/RaeFlat/RaeFlat.exe")" | tail -40 || true
           cp /tmp/mock.log "$RUNNER_TEMP/shots/mock.txt" || true
