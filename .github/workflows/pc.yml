@@ -1,0 +1,93 @@
+name: PC
+# نسخة الكمبيوتر. نفس فكرة build.yml: ما في كود هون، والسجل ما بيطلع فيه غير أسماء الملفات ورسالة الخطأ.
+on:
+  push:
+    branches: [main]
+    paths: ["pc.json"]
+permissions:
+  contents: write
+  id-token: write
+concurrency: { group: pc, cancel-in-progress: true }
+env:
+  PANEL: https://kanaani-panel.nemeremad0.workers.dev
+jobs:
+  linux:
+    if: ${{ !contains(github.event.head_commit.message, '[skip-linux]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with: { distribution: temurin, java-version: "21" }
+      - uses: gradle/actions/setup-gradle@v6
+        with: { cache-disabled: true, gradle-version: "9.8.2" }
+      - run: bash fetch.sh
+      - name: Build
+        run: |
+          cd "$WORK/pc"; python3 port.py http://127.0.0.1:8080 || exit 1
+          bash "$GITHUB_WORKSPACE/pcgradle.sh" createDistributable
+      - name: Tour
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg vlc-bin libvlc5 libvlc-dev vlc-plugin-base openbox xvfb python3-tk python3-xlib scrot >/dev/null; pip install --break-system-packages -q pyautogui pillow
+          cd "$WORK/tools/mock"; bash media.sh >/dev/null 2>&1; nohup python3 server.py > /tmp/mock.log 2>&1 &
+          sleep 3; mkdir -p /tmp/shots; cd "$WORK/pc"
+          export SKIKO_RENDER_API=SOFTWARE
+          timeout 900 xvfb-run -a -s "-screen 0 1920x1080x24" bash -c "openbox & sleep 1; python3 tour.py /tmp/shots build/compose/binaries/main/app/RaeFlat/bin/RaeFlat" | tail -60 || true
+          cp /tmp/mock.log /tmp/shots/mock.txt
+      - name: Push screenshots
+        if: always()
+        run: |
+          mkdir -p /tmp/shots; cd /tmp/shots; sed -i 's#at com.rae.*##' app.txt 2>/dev/null; git init -q -b pcshots; git add -A; git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "pc ${{ github.sha }}"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" pcshots
+      - if: always()
+        run: rm -rf "$RUNNER_TEMP/work"
+  windows:
+    if: contains(github.event.head_commit.message, '[win]')
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with: { distribution: temurin, java-version: "21" }
+      - uses: gradle/actions/setup-gradle@v6
+        with: { cache-disabled: true, gradle-version: "9.8.2" }
+      - run: bash fetch.sh
+      - name: libVLC
+        run: |
+          cd "$WORK/pc"; D=native/windows-x64/vlc; mkdir -p $D nu
+          curl -sSfL -o nu/v.zip https://api.nuget.org/v3-flatcontainer/videolan.libvlc.windows/3.0.24/videolan.libvlc.windows.3.0.24.nupkg
+          (cd nu && unzip -q v.zip); ls nu/build/x64 | head; cp nu/build/x64/*.dll $D/; cp -r nu/build/x64/plugins $D/
+          # إضافات ما منستعملها: واجهات VLC وتسجيل وبث وخرائط صوت.
+          for x in gui control services_discovery stream_out visualization lua mux; do rm -rf $D/plugins/$x; done; rm -f nu/v.zip; du -sh $D
+      - name: Test build
+        env: { SKIP: "${{ contains(github.event.head_commit.message, '[no-tour]') }}" }
+        run: |
+          [ "$SKIP" = true ] && exit 0
+          cd "$WORK/pc"; python port.py http://127.0.0.1:8080 || exit 1
+          bash "$GITHUB_WORKSPACE/pcgradle.sh" createDistributable
+          pip install -q pyautogui pillow; which ffmpeg || choco install -y ffmpeg >/dev/null
+          (cd ../tools/mock; bash media.sh >/dev/null 2>&1; PYTHONUTF8=1 nohup python server.py > /tmp/mock.log 2>&1 &)
+          powershell -Command "Set-DisplayResolution -Width 1920 -Height 1080 -Force" >/dev/null 2>&1 || true
+          sleep 4; mkdir -p "$RUNNER_TEMP/shots"; TOUR=small timeout 700 python tour.py "$(cygpath -w "$RUNNER_TEMP/shots")" "$(cygpath -w "$PWD/build/compose/binaries/main/app/RaeFlat/RaeFlat.exe")" | tail -40 || true
+          cp /tmp/mock.log "$RUNNER_TEMP/shots/mock.txt" || true
+          cd "$RUNNER_TEMP/shots"; git init -q -b winshots; git add -A; git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "win ${{ github.sha }}"; git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" winshots
+      - name: Installer
+        run: |
+          cd "$WORK/pc"; python port.py || exit 1
+          bash "$GITHUB_WORKSPACE/pcgradle.sh" createDistributable
+          export RAE_V=$(cat gen/version.txt); I="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"; [ -f "$I" ] || choco install -y innosetup >/dev/null
+          "$I" //Q "$(cygpath -w installer/rae-flat.iss)" || exit 1
+          IFS=. read -r A B C <<< "$RAE_V"; F=out/RAE-FLAT-Setup.exe
+          jq -n --arg c "$((A*10000+B*100+C))" --arg v "$RAE_V" --arg h "$(sha256sum $F | cut -d' ' -f1)" --arg s "$(stat -c %s $F)" --rawfile n notes.txt '{versionCode:$c,versionName:$v,url:"",sha256:$h,size:$s,notes:$n}' > out/update.json; cat out/update.json
+          # تثبيت فعلي وفتح البرنامج من مكانه.
+          "$F" //VERYSILENT //NORESTART; sleep 25; X="$LOCALAPPDATA/Programs/RAE FLAT"; ls "$X"; tasklist | grep -i raeflat && echo INSTALLED_AND_RUNNING; taskkill //IM RaeFlat.exe //F //T || true
+      - name: Publish
+        if: contains(github.event.head_commit.message, '[publish]')
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          cd "$WORK/pc"; V=$(cat gen/version.txt)
+          gh release view rae-flat-pc -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create rae-flat-pc -R "$GITHUB_REPOSITORY" --prerelease --title "$V" --notes "PC"
+          gh release upload rae-flat-pc out/RAE-FLAT-Setup.exe out/update.json --clobber -R "$GITHUB_REPOSITORY"; gh release edit rae-flat-pc --title "$V" -R "$GITHUB_REPOSITORY"
+      - if: always()
+        run: rm -rf "$RUNNER_TEMP/work" || true
