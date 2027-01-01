@@ -60,6 +60,14 @@ jobs:
             keytool -genkeypair -keystore $K -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 30 -dname "CN=Temporary" 2>/dev/null; exit 0
           fi
           code=$(curl -sS -o $K -w '%{http_code}' -H "Authorization: Bearer $T" "$PANEL/api/source/$APP/key")
+          # BRAND_CERT: تطبيق إله زباين. ما منعمله مفتاح جديد أبداً، ولا منكمّل إذا المفتاح غير.
+          CERT=$(prop BRAND_CERT)
+          if [ -n "$CERT" ]; then
+            [ "$code" = 200 ] || { echo "::error::official key missing ($code)"; exit 1; }
+            H=$(keytool -exportcert -keystore $K -storepass android -alias androiddebugkey 2>/dev/null | sha256sum | cut -d' ' -f1); [ "$H" = "$CERT" ] || { echo "::error::wrong key"; exit 1; }
+            curl -sSf -o "$RUNNER_TEMP/keys.json" -H "Authorization: Bearer $T" "$PANEL/api/source/$APP/keys"
+            for p in BRAND_MSG_TOPIC:topic BRAND_TMDB_KEY:tmdb; do v=$(jq -r ".${p#*:}" "$RUNNER_TEMP/keys.json"); [ -n "$v" ] || { echo "::error::no ${p#*:}"; exit 1; }; echo "::add-mask::$v"; echo "ORG_GRADLE_PROJECT_${p%%:*}=$v" >> "$GITHUB_ENV"; done; rm -f "$RUNNER_TEMP/keys.json"; exit 0
+          fi
           if [ "$code" = 404 ]; then
             rm -f $K; keytool -genkeypair -keystore $K -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 36500 -dname "$([ "$B" = release ] && echo "CN=$APP,O=RAE TECH" || echo "CN=Android Debug,O=Android,C=US")" 2>/dev/null
             curl -sSf -X PUT --data-binary @$K -H "Authorization: Bearer $T" "$PANEL/api/source/$APP/key"
